@@ -6,8 +6,18 @@ import "dotenv/config"
 import { baseTools, subTools, masterTools, type SubToolName, type BaseToolName } from "./toolset.js"
 import { runBash, runEdit, runGlob, runRead, runWrite, createTodoWrite, type ToolHandler } from "./toolHandlers.js"
 import { styleText } from "node:util"
-import { workDir, model, max_tokens, system, subSystem, loadSkills, client, maxReactiveRetries } from "./config.js"
+import {
+  workDir,
+  model,
+  max_tokens,
+  buildSystemPrompt,
+  subSystem,
+  loadSkills,
+  client,
+  maxReactiveRetries
+} from "./config.js"
 import { prepare, reactiveCompact, compactHistory } from "./compact.js"
+import { buildMemoryPrompt, loadMemories } from "./memory.js"
 
 // s03: Three-Gate Permission Pipeline
 
@@ -316,6 +326,9 @@ registerHook("PostToolUse", largeOutputHook)
 registerHook("Stop", summaryHook)
 
 async function agentLoop(messages: Anthropic.MessageParam[], activeRequest: string, rl: readline.Interface) {
+  const relevantMemories = await loadMemories(messages)
+  const system = buildSystemPrompt() + "\n\n" + (await buildMemoryPrompt(relevantMemories))
+
   let roundSinceLastTodo: number = 0
   let reactiveRetries = 0
 

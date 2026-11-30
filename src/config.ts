@@ -180,8 +180,6 @@ function buildSystemPrompt() {
   return system
 }
 
-const system = buildSystemPrompt()
-
 const subSystem = `You are a coding agent at ${workDir}. Environment: ${environmentPrompt}. Complete the given task, then return a concise final answer.`
 
 export {
@@ -194,7 +192,7 @@ export {
   isInside,
   model,
   max_tokens,
-  system,
+  buildSystemPrompt,
   subSystem,
   loadSkills,
   checkFilePath,
