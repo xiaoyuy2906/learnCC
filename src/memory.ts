@@ -6,7 +6,6 @@ import { randomUUID } from "node:crypto"
 import { globSync, existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import path, { basename } from "node:path"
-import type { Interface } from "node:readline"
 
 const memoryTypes = ["user", "feedback", "project", "reference"] as const
 type MemoryTypes = (typeof memoryTypes)[number]
@@ -14,6 +13,29 @@ type MemoryTypes = (typeof memoryTypes)[number]
 const recallCharLimit = 20000
 const consolidateThreshold = 10
 const consolidateInputCharLimit = 20000
+
+// wording that marks a memory as only valid right now
+const temporaryMemoryMarkers = [
+  "this session",
+  "current session",
+  "this turn",
+  "current turn",
+  "this task",
+  "current task",
+  "for now",
+  "just this time",
+  "today only",
+  "本次会话",
+  "当前会话",
+  "这一轮",
+  "当前轮次",
+  "本次任务",
+  "当前任务",
+  "暂时",
+  "今回だけ",
+  "このセッション",
+  "現在のタスク"
+]
 
 function isMemoryType(type: string): type is MemoryTypes {
   return (memoryTypes as readonly string[]).includes(type)
@@ -89,11 +111,11 @@ function parseMemoryFile(absolutePath: string): MemoryFileInfo {
     body
   }
   if (Object.hasOwn(metadata, "name") && typeof metadata.name == "string") {
-    memoryInfo.name = (metadata.name || filename).replace(/\s+/g, " ").trim()
+    memoryInfo.name = collapseWhitespace(metadata.name || filename)
   }
 
   if (Object.hasOwn(metadata, "description") && typeof metadata.description == "string") {
-    memoryInfo.description = (metadata.description || firstLine).replace(/\s+/g, " ").trim()
+    memoryInfo.description = collapseWhitespace(metadata.description || firstLine)
   }
 
   if (Object.hasOwn(metadata, "type") && typeof metadata.type == "string" && isMemoryType(metadata.type)) {
@@ -417,6 +439,31 @@ function validateMemoryCandidate(record: unknown, requireScope: boolean = false)
   return null
 }
 
+function collapseWhitespace(s: string) {
+  return s.replace(/\s+/g, " ").trim()
+}
+
+function normalizedMemoryText(s: string) {
+  return s.toLowerCase().replace(/\s+/g, " ").trim()
+}
+
+function shouldStoreMemory(candidate: MemoryCandidate, existingRecords: MemoryFileInfo[]) {
+  // Accept durable records that are not temporary or already stored.
+  const { name, type, scope, description, body } = candidate
+  if (scope !== "persistent") {
+    return false
+  }
+
+  const candidateText = normalizedMemoryText(`${name}\n${description}\n${body}`)
+  if (temporaryMemoryMarkers.some(marker => candidateText.includes(marker))) {
+    return false
+  }
+
+  const slug = memorySlug(name)
+  const normalizedDescription = normalizedMemoryText(description)
+  const normalizedBody = normalizedMemoryText(body)
+}
+
 async function extractMemories(messages: Anthropic.MessageParam[]) {
   const dialogue = dialogueText(messages)
   const existingRecords = listMemoryFiles()
@@ -444,5 +491,8 @@ async function extractMemories(messages: Anthropic.MessageParam[]) {
       max_tokens: 1000,
       messages: [{ role: "user", content: prompt }]
     })
+    const memoryCandidates = extractJSONArray(getMessageText({ role: "assistant", content: response.content })).flatMap(
+      candidate => validateMemoryCandidate(candidate, true) ?? []
+    )
   } catch (err) {}
 }
