@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk"
 import { memoryDir, memoryIndex, isInside, parseFrontmatter, client, model } from "./config.js"
 import { dump } from "js-yaml"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, writeFile, unlink } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
 import { globSync, existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -567,8 +567,41 @@ async function consolidateMemories() {
       messages: [{ role: "user", content: prompt }]
     })
 
-    const memoryCandidates = extractJSONArray(getMessageText({ role: "assistant", content: response.content })).flatMap(
-      candidate => validateMemoryCandidate(candidate) ?? []
-    )
+    const consolidateCandidates = extractJSONArray(
+      getMessageText({ role: "assistant", content: response.content })
+    ).flatMap(candidate => validateMemoryCandidate(candidate) ?? [])
+    const slugs = consolidateCandidates.map(candidate => memorySlug(candidate.name))
+
+    if (consolidateCandidates.length == 0 || slugs.length != new Set(slugs).size) {
+      throw new Error("consolidation returned empty or duplicate records")
+    }
+
+    const snapShot: Record<string, string> = {}
+    for (const record of existingRecords) {
+      const { filename } = record
+      snapShot[filename] = await readMemoryFile(filename)
+    }
   } catch (err) {}
+}
+
+async function replaceMemoryFiles(newMemories: MemoryCandidate[], backups: Record<string, string>) {
+  for (const entry of globSync("*.md", { cwd: memoryDir }).sort()) {
+    try {
+      await unlink(memoryPath(entry))
+    } catch (err) {
+      continue
+    }
+  }
+
+  try {
+    for (const candidate of newMemories) {
+      const { name, type, description, body } = candidate
+      await writeMemoryFile(name, type, description, body)
+    }
+  } catch (err) {
+    for (const [filePath, content] of Object.entries(backups)) {
+      await writeFile(filePath, content)
+    }
+    await rebuildMemoryIndex()
+  }
 }
