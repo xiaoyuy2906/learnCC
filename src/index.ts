@@ -17,7 +17,7 @@ import {
   maxReactiveRetries
 } from "./config.js"
 import { prepare, reactiveCompact, compactHistory } from "./compact.js"
-import { buildMemoryPrompt, loadMemories } from "./memory.js"
+import { buildMemoryPrompt, loadMemories, extractMemories, consolidateMemories } from "./memory.js"
 
 // s03: Three-Gate Permission Pipeline
 
@@ -378,6 +378,11 @@ async function agentLoop(messages: Anthropic.MessageParam[], activeRequest: stri
         messages.push({ role: "user", content: force })
         continue
       }
+
+      if (await extractMemories(messages)) {
+        await consolidateMemories()
+      }
+
       return
     }
 
@@ -468,11 +473,11 @@ async function main() {
       })
     )
   )
-  console.log("s08: Context Compact - archive, reduce, then summarize")
+  console.log("s09: Memory - selective knowledge across sessions")
   console.log("Enter a question, press Enter to send. Type q to quit.\n")
 
   while (true) {
-    const input = await rl.question(`s08 (${new Date().toISOString()}) >> `)
+    const input = await rl.question(`s09 (${new Date().toISOString()}) >> `)
     if (["q", "exit", ""].includes(input.trim().toLowerCase())) {
       break
     }

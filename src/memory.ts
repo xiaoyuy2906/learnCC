@@ -483,7 +483,7 @@ function shouldStoreMemory(candidate: MemoryCandidate, existingRecords: MemoryFi
   return true
 }
 
-async function extractMemories(messages: Anthropic.MessageParam[]): Promise<number> {
+export async function extractMemories(messages: Anthropic.MessageParam[]): Promise<number> {
   const dialogue = dialogueText(messages)
   const existingRecords = listMemoryFiles()
   const catalog =
@@ -533,7 +533,7 @@ async function extractMemories(messages: Anthropic.MessageParam[]): Promise<numb
   }
 }
 
-async function consolidateMemories() {
+export async function consolidateMemories() {
   const existingRecords = listMemoryFiles()
   const catalog = existingRecords
     .map(
@@ -581,10 +581,26 @@ async function consolidateMemories() {
       const { filename } = record
       snapShot[filename] = await readMemoryFile(filename)
     }
-  } catch (err) {}
+
+    await replaceMemoryFiles(consolidateCandidates, snapShot)
+
+    console.log(
+      styleText(
+        "yellow",
+        `\n[Memory: consolidated ${existingRecords.length} to ${consolidateCandidates.length} records]`
+      )
+    )
+    return consolidateCandidates.length
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err)
+    console.log(styleText("yellow", `\n[Memory consolidation skipped: ${errMsg}]`))
+    return 0
+  }
 }
 
+// swap all memory files for newMemories; on failure, restore backups exactly
 async function replaceMemoryFiles(newMemories: MemoryCandidate[], backups: Record<string, string>) {
+  // clear old memory files (memoryPath throws on the index, so it's skipped)
   for (const entry of globSync("*.md", { cwd: memoryDir }).sort()) {
     try {
       await unlink(memoryPath(entry))
@@ -593,15 +609,31 @@ async function replaceMemoryFiles(newMemories: MemoryCandidate[], backups: Recor
     }
   }
 
+  // write new files, rebuild the index once at the end
   try {
     for (const candidate of newMemories) {
       const { name, type, description, body } = candidate
-      await writeMemoryFile(name, type, description, body)
+      const filePath = memoryPath(`${memorySlug(name)}.md`)
+      await writeFile(filePath, memoryDocument(name, type, description, body))
     }
+    await rebuildMemoryIndex()
   } catch (err) {
+    // remove the half-written new files so old and new don't mix
+    for (const entry of globSync("*.md", { cwd: memoryDir }).sort()) {
+      try {
+        await unlink(memoryPath(entry))
+      } catch (err) {
+        continue
+      }
+    }
+
+    // put the old files back
     for (const [filePath, content] of Object.entries(backups)) {
       await writeFile(filePath, content)
     }
     await rebuildMemoryIndex()
+
+    // let the caller know consolidation failed
+    throw err
   }
 }
