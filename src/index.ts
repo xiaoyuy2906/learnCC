@@ -1,6 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk"
 import * as readline from "node:readline/promises"
-import figlet from "figlet"
 import path from "node:path"
 import "dotenv/config"
 import { baseTools, subTools, masterTools, type SubToolName, type BaseToolName } from "./toolset.js"
@@ -18,6 +17,8 @@ import {
 } from "./config.js"
 import { prepare, reactiveCompact, compactHistory } from "./compact.js"
 import { buildMemoryPrompt, loadMemories, extractMemories, consolidateMemories } from "./memory.js"
+import type { MessageStream } from "@anthropic-ai/sdk/lib/MessageStream.mjs"
+import { emitter } from "./agentEvents.js"
 
 // s03: Three-Gate Permission Pipeline
 
@@ -337,17 +338,42 @@ async function agentLoop(messages: Anthropic.MessageParam[], activeRequest: stri
     // Await first so messages.length is read after prepare finishes
     const prepared = await prepare(messages, activeRequest)
     messages.splice(0, messages.length, ...prepared)
-    let response: Anthropic.Messages.Message & {
-      _request_id?: string | null
-    }
+
+    emitter.emit("turn_start")
+
+    let stream: MessageStream<null>
+
+    // let response: Anthropic.Messages.Message & {
+    //   _request_id?: string | null
+    // }
+
+    let response
+
     try {
-      response = await client.messages.create({
+      stream = client.messages.stream({
         model,
         max_tokens,
         tools: masterTools,
         messages,
         system
       })
+
+      emitter.emit("message_start")
+
+      for await (const event of stream) {
+        emitter.emit("message_update", { assistantMessageEvent: event })
+      }
+
+      response = await stream.finalMessage()
+      emitter.emit("message_end", { message: { role: "assistant", content: response.content } })
+
+      /*  response = await client.messages.create({
+        model,
+        max_tokens,
+        tools: masterTools,
+        messages,
+        system
+      }) */
       reactiveRetries = 0
     } catch (err) {
       const errMsg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
@@ -365,11 +391,12 @@ async function agentLoop(messages: Anthropic.MessageParam[], activeRequest: stri
     messages.push({ role: "assistant", content: response.content })
 
     // Print before the Stop hook, so forced extra rounds are shown too.
-    for (const block of response.content) {
-      if (block.type === "text") {
-        console.log(styleText(["bold", "green"], `Claude (${new Date().toISOString()}) >> `) + block.text)
-      }
-    }
+    // for (const block of response.content) {
+    //   if (block.type === "text") {
+    //     console.log(styleText(["bold", "green"], `Claude (${new Date().toISOString()}) >> `) + block.text)
+    //   }
+    // }
+
     // Any stop_reason other than "tool_use" ends this turn.
     if (response.stop_reason != "tool_use") {
       // A Stop hook can return a string to force another round.
@@ -462,19 +489,7 @@ async function main() {
   const msgHistory: Anthropic.MessageParam[] = []
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
 
-  console.log(
-    styleText(
-      "cyan",
-      await figlet.text("Welcome To Learn CC!", {
-        horizontalLayout: "default",
-        verticalLayout: "default",
-        width: 120,
-        whitespaceBreak: true
-      })
-    )
-  )
-  console.log("s09: Memory - selective knowledge across sessions")
-  console.log("Enter a question, press Enter to send. Type q to quit.\n")
+  emitter.emit("session_start")
 
   while (true) {
     const input = await rl.question(`s09 (${new Date().toISOString()}) >> `)
