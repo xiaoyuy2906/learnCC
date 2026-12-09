@@ -148,14 +148,17 @@ const compactTool = {
   input_schema: { type: "object", properties: {} }
 } satisfies Anthropic.Tool
 
+// Subagent tools: no `task` (no nested subagents), no `compact`.
 export const subTools = [runBashTool, readFileTool, writeFileTool, editFileTool, globTool, todoWrite]
 
+// Every tool with a handler.
 export const baseTools = [...subTools, taskTool, loadSkillTool]
+
+// Main loop tools. `compact` has no handler: the loop catches it and compacts after the tool batch.
 export const masterTools = [...baseTools, compactTool]
 
-export type SubToolName = (typeof subTools)[number]["name"]
 export type BaseToolName = (typeof baseTools)[number]["name"]
-// ToolName is now "bash" | "readFile" | "writeFile" | "editFile" | "glob" | "todoWrite"
+export type SubToolName = (typeof subTools)[number]["name"]
 
 interface TodoType {
   content: string

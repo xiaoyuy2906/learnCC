@@ -1,10 +1,14 @@
 import path from "node:path"
+import Anthropic from "@anthropic-ai/sdk"
 import { styleText } from "node:util"
 import { readFile, mkdir, writeFile, glob } from "node:fs/promises"
 import * as readline from "node:readline/promises"
 import { execSync } from "child_process"
-import { workDir } from "./config.js"
-import { type TodoList } from "./toolset.js"
+import { workDir, loadSkills, client, model, max_tokens, subSystem } from "./config.js"
+import { type TodoList, subTools, type SubToolName, type BaseToolName } from "./toolset.js"
+import { triggerHooks } from "./hooks.js"
+import { emitter } from "./agentEvents.js"
+import { type AssistantMessage } from "./types.js"
 
 // s02: Tool Definitions & Dispatch
 
@@ -16,6 +20,80 @@ function checkPath(p: string): string {
     return p
   } else {
     throw new Error(`Path escapes workspace: ${p}`)
+  }
+}
+
+function extractText(contentBlockArr: Anthropic.Messages.ContentBlockParam[]) {
+  return contentBlockArr
+    .filter(block => block.type == "text")
+    .map(textBlock => textBlock.text)
+    .join("\n")
+}
+
+function isToolName<T extends Record<SubToolName, ToolHandler>>(name: string, handlers: T): name is keyof T & string {
+  return Object.hasOwn(handlers, name)
+}
+
+async function runTool(
+  name: string,
+  input: Record<string, unknown>,
+  handlers: Record<SubToolName, ToolHandler>,
+  rl: readline.Interface
+): Promise<string> {
+  if (isToolName(name, handlers)) {
+    return await handlers[name](input, rl) // 这里 name 是 ToolName 了
+  }
+  return `Error: Unknown tool: ${name}`
+}
+
+async function executeTool(
+  block: Anthropic.Messages.ToolUseBlock,
+  handlers: typeof subToolHandlerMap,
+  rl: readline.Interface
+) {
+  emitter.emit("tool_execution_start", {
+    toolCallId: block.id,
+    args: block.input,
+    toolName: block.name
+  })
+
+  const denyMessage = await triggerHooks("PreToolUse", block, rl)
+
+  if (!denyMessage) {
+    const result = await runTool(block.name, block.input as Record<string, unknown>, handlers, rl)
+    await triggerHooks("PostToolUse", block, result)
+    return result
+  } else {
+    throw denyMessage
+  }
+}
+
+async function executeToolCalls(
+  toolResults: Anthropic.ToolResultBlockParam[],
+  assistantMessage: AssistantMessage,
+  handlers: typeof subToolHandlerMap,
+  rl: readline.Interface
+) {
+  for (const block of assistantMessage.content) {
+    if (block.type === "tool_use") {
+      try {
+        const result = await executeTool(block, handlers, rl)
+        console.log(styleText("gray", `  [sub] ${block.name}: ${result.slice(0, 100)}`))
+
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: result
+        })
+      } catch (err) {
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: String(err),
+          is_error: true
+        })
+      }
+    }
   }
 }
 
@@ -197,6 +275,70 @@ function createTodoWrite() {
     }
   }
 }
+
+async function spawnSubagent(input: Record<string, unknown>, rl: readline.Interface) {
+  console.log(styleText("magenta", "\n[Subagent spawned]"))
+  const prompt = input.prompt as string
+  const messages: Anthropic.MessageParam[] = [{ role: "user", content: prompt }]
+  // fresh todo list per subagent
+  const thisHandler = {
+    ...subToolHandlerMap,
+    todoWrite: createTodoWrite()
+  } satisfies Record<SubToolName, ToolHandler>
+
+  for (let i = 0; i < 30; i++) {
+    const response = await client.messages.create({
+      model,
+      max_tokens,
+      tools: subTools,
+      messages,
+      system: subSystem
+    })
+
+    const assistantMessage = { role: "assistant", content: response.content } satisfies Anthropic.Messages.MessageParam
+
+    messages.push(assistantMessage)
+
+    // Any stop_reason other than "tool_use" ends this turn.
+    if (response.stop_reason != "tool_use") {
+      // A Stop hook can return a string to force another round.
+      const force = await triggerHooks("Stop", messages)
+      if (force) {
+        messages.push({ role: "user", content: force })
+        continue
+      }
+      console.log(styleText("magenta", "[Subagent done]"))
+      return extractText(response.content) || "(no summary)"
+    }
+
+    const toolResults: Anthropic.ToolResultBlockParam[] = []
+    await executeToolCalls(toolResults, assistantMessage, thisHandler, rl)
+    messages.push({ role: "user", content: toolResults })
+  }
+
+  console.log(styleText("magenta", "[Subagent stopped]"))
+  return "Subagent stopped after 30 turns without a final answer."
+}
+
+const baseToolHandlerMap = {
+  bash: runBash,
+  readFile: runRead,
+  writeFile: runWrite,
+  editFile: runEdit,
+  glob: runGlob,
+  todoWrite: createTodoWrite(), // parent's own todo list
+  task: spawnSubagent,
+  loadSkill: loadSkills
+} satisfies Record<BaseToolName, ToolHandler>
+
+const subToolHandlerMap = {
+  bash: runBash,
+  readFile: runRead,
+  writeFile: runWrite,
+  editFile: runEdit,
+  glob: runGlob,
+  todoWrite: createTodoWrite() // placeholder for satisfies; spawnSubagent replaces it
+} satisfies Record<SubToolName, ToolHandler>
 
 export { runBash, runEdit, runGlob, runRead, runWrite, createTodoWrite }
 
