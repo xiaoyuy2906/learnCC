@@ -19,6 +19,7 @@ import { prepare, reactiveCompact, compactHistory } from "./compact.js"
 import { buildMemoryPrompt, loadMemories, extractMemories, consolidateMemories } from "./memory.js"
 import type { MessageStream } from "@anthropic-ai/sdk/lib/MessageStream.mjs"
 import { emitter } from "./agentEvents.js"
+import { type AssistantMessage } from "./types.js"
 
 // s03: Three-Gate Permission Pipeline
 
@@ -171,17 +172,49 @@ async function executeTool(
   handlers: typeof subToolHandlerMap,
   rl: readline.Interface
 ) {
+  emitter.emit("tool_execution_start", {
+    toolCallId: block.id,
+    args: block.input,
+    toolName: block.name
+  })
+
   const denyMessage = await triggerHooks("PreToolUse", block, rl)
+
   if (!denyMessage) {
-    try {
-      const result = await runTool(block.name, block.input as Record<string, unknown>, handlers, rl)
-      await triggerHooks("PostToolUse", block, result)
-      return result
-    } catch (err) {
-      throw err
-    }
+    const result = await runTool(block.name, block.input as Record<string, unknown>, handlers, rl)
+    await triggerHooks("PostToolUse", block, result)
+    return result
   } else {
-    return denyMessage
+    throw denyMessage
+  }
+}
+
+async function executeToolCalls(
+  toolResults: Anthropic.ToolResultBlockParam[],
+  assistantMessage: AssistantMessage,
+  handlers: typeof subToolHandlerMap,
+  rl: readline.Interface
+) {
+  for (const block of assistantMessage.content) {
+    if (block.type === "tool_use") {
+      try {
+        const result = await executeTool(block, handlers, rl)
+        console.log(styleText("gray", `  [sub] ${block.name}: ${result.slice(0, 100)}`))
+
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: result
+        })
+      } catch (err) {
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: String(err),
+          is_error: true
+        })
+      }
+    }
   }
 }
 
@@ -204,7 +237,9 @@ async function spawnSubagent(input: Record<string, unknown>, rl: readline.Interf
       system: subSystem
     })
 
-    messages.push({ role: "assistant", content: response.content })
+    const assistantMessage = { role: "assistant", content: response.content } satisfies Anthropic.Messages.MessageParam
+
+    messages.push(assistantMessage)
 
     // Any stop_reason other than "tool_use" ends this turn.
     if (response.stop_reason != "tool_use") {
@@ -219,29 +254,10 @@ async function spawnSubagent(input: Record<string, unknown>, rl: readline.Interf
     }
 
     const toolResults: Anthropic.ToolResultBlockParam[] = []
-    for (const block of response.content) {
-      if (block.type === "tool_use") {
-        try {
-          const result = await executeTool(block, thisHandler, rl)
-          console.log(styleText("gray", `  [sub] ${block.name}: ${result.slice(0, 100)}`))
-
-          toolResults.push({
-            type: "tool_result",
-            tool_use_id: block.id,
-            content: result
-          })
-        } catch (err) {
-          toolResults.push({
-            type: "tool_result",
-            tool_use_id: block.id,
-            content: String(err),
-            is_error: true
-          })
-        }
-      }
-    }
+    await executeToolCalls(toolResults, assistantMessage, thisHandler, rl)
     messages.push({ role: "user", content: toolResults })
   }
+
   console.log(styleText("magenta", "[Subagent stopped]"))
   return "Subagent stopped after 30 turns without a final answer."
 }
