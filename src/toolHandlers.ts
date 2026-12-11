@@ -5,9 +5,9 @@ import { readFile, mkdir, writeFile, glob } from "node:fs/promises"
 import * as readline from "node:readline/promises"
 import { execSync } from "child_process"
 import { workDir, loadSkills, client, model, max_tokens, subSystem } from "./config.js"
-import { type TodoList, subTools, type SubToolName, type BaseToolName } from "./toolset.js"
+import { type TodoList, subTools, type SubToolName, type BaseToolName, type MasterToolName } from "./toolset.js"
 import { triggerHooks } from "./hooks.js"
-import { emitter } from "./agentEvents.js"
+import { AgentEventEmitter, createAgentEmitter } from "./agentEvents.js"
 import { type AssistantMessage } from "./types.js"
 
 // s02: Tool Definitions & Dispatch
@@ -49,6 +49,7 @@ async function runTool(
 async function executeTool(
   block: Anthropic.Messages.ToolUseBlock,
   handlers: typeof subToolHandlerMap,
+  emitter: AgentEventEmitter,
   rl: readline.Interface
 ) {
   emitter.emit("tool_execution_start", {
@@ -68,17 +69,23 @@ async function executeTool(
   }
 }
 
-async function executeToolCalls(
+export async function executeToolCalls(
   toolResults: Anthropic.ToolResultBlockParam[],
   assistantMessage: AssistantMessage,
   handlers: typeof subToolHandlerMap,
+  emitter: AgentEventEmitter,
   rl: readline.Interface
 ) {
   for (const block of assistantMessage.content) {
     if (block.type === "tool_use") {
       try {
-        const result = await executeTool(block, handlers, rl)
-        console.log(styleText("gray", `  [sub] ${block.name}: ${result.slice(0, 100)}`))
+        const result = await executeTool(block, handlers, emitter, rl)
+        emitter.emit("tool_execution_end", {
+          toolCallId: block.id,
+          result,
+          toolName: block.name,
+          isError: false
+        })
 
         toolResults.push({
           type: "tool_result",
@@ -86,6 +93,13 @@ async function executeToolCalls(
           content: result
         })
       } catch (err) {
+        emitter.emit("tool_execution_end", {
+          toolCallId: block.id,
+          result: String(err),
+          toolName: block.name,
+          isError: true
+        })
+
         toolResults.push({
           type: "tool_result",
           tool_use_id: block.id,
@@ -179,6 +193,10 @@ async function runGlob(input: Record<string, unknown>) {
   } catch (e) {
     return `Error: ${e instanceof Error ? e.message : String(e)}`
   }
+}
+
+function runCompact() {
+  return "Compaction requested after this tool batch."
 }
 
 function validateTodoList(todos: TodoList | string) {
@@ -277,7 +295,8 @@ function createTodoWrite() {
 }
 
 async function spawnSubagent(input: Record<string, unknown>, rl: readline.Interface) {
-  console.log(styleText("magenta", "\n[Subagent spawned]"))
+  const emitter = createAgentEmitter("sub")
+  emitter.emit("agent_start")
   const prompt = input.prompt as string
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: prompt }]
   // fresh todo list per subagent
@@ -307,20 +326,20 @@ async function spawnSubagent(input: Record<string, unknown>, rl: readline.Interf
         messages.push({ role: "user", content: force })
         continue
       }
-      console.log(styleText("magenta", "[Subagent done]"))
+      emitter.emit("agent_end", { messages })
       return extractText(response.content) || "(no summary)"
     }
 
     const toolResults: Anthropic.ToolResultBlockParam[] = []
-    await executeToolCalls(toolResults, assistantMessage, thisHandler, rl)
+    await executeToolCalls(toolResults, assistantMessage, thisHandler, emitter, rl)
     messages.push({ role: "user", content: toolResults })
   }
 
-  console.log(styleText("magenta", "[Subagent stopped]"))
+  emitter.emit("agent_end", { messages })
   return "Subagent stopped after 30 turns without a final answer."
 }
 
-const baseToolHandlerMap = {
+export const masterToolHandlerMap = {
   bash: runBash,
   readFile: runRead,
   writeFile: runWrite,
@@ -328,8 +347,9 @@ const baseToolHandlerMap = {
   glob: runGlob,
   todoWrite: createTodoWrite(), // parent's own todo list
   task: spawnSubagent,
-  loadSkill: loadSkills
-} satisfies Record<BaseToolName, ToolHandler>
+  loadSkill: loadSkills,
+  compact: runCompact
+} satisfies Record<MasterToolName, ToolHandler>
 
 const subToolHandlerMap = {
   bash: runBash,

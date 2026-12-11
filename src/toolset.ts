@@ -157,6 +157,7 @@ export const baseTools = [...subTools, taskTool, loadSkillTool]
 // Main loop tools. `compact` has no handler: the loop catches it and compacts after the tool batch.
 export const masterTools = [...baseTools, compactTool]
 
+export type MasterToolName = (typeof masterTools)[number]["name"]
 export type BaseToolName = (typeof baseTools)[number]["name"]
 export type SubToolName = (typeof subTools)[number]["name"]
 
