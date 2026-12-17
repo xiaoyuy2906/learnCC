@@ -20,6 +20,8 @@ async function agentLoop(
   const relevantMemories = await loadMemories(messages)
   const system = buildSystemPrompt() + "\n\n" + (await buildMemoryPrompt(relevantMemories))
 
+  emitter.emit("agent_start")
+
   let roundSinceLastTodo: number = 0
   let reactiveRetries = 0
 
@@ -84,6 +86,9 @@ async function agentLoop(
         await consolidateMemories()
       }
 
+      emitter.emit("turn_end", { message: assistantMessage, toolResults: [] })
+      emitter.emit("agent_end", { messages })
+
       return
     }
 
@@ -118,6 +123,8 @@ async function agentLoop(
     } else {
       messages.push({ role: "user", content: toolResults })
     }
+
+    emitter.emit("turn_end", { message: assistantMessage, toolResults })
 
     if (compactRequested) {
       const compact = await compactHistory(messages, activeRequest)
