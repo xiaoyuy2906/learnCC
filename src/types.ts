@@ -11,3 +11,9 @@ export type UserMessage = {
 }
 
 export type Message = AssistantMessage | UserMessage
+
+export type AgentTool = {
+  name: Anthropic.Tool['name']
+  definition: Anthropic.Tool
+  execute: (input: Record<string, unknown>) => Promise<string> | string
+}
