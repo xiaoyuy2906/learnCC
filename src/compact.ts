@@ -5,7 +5,7 @@ import path from "node:path"
 import { mkdir, writeFile, readFile } from "node:fs/promises"
 import { styleText } from "node:util"
 
-const contextCharLimit = 50000
+const contextCharLimit = 400000
 const toolResultBatchCharLimit = 200000
 const largeResultCharLimit = 30000
 const summaryInputCharLimit = 80000
